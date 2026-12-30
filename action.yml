@@ -5,7 +5,7 @@
 # Every `${{ ... }}` value reaches a script through `env:`, never inlined into a
 # `run:` body, so `zizmor --pedantic` finds no template-injection surface.
 name: RSigma Detection-as-Code
-description: Lint, validate, fields-drift, backtest, and ATT&CK coverage gate for Sigma rules, powered by rsigma.
+description: Lint, format check, validate, fields-drift, backtest, and ATT&CK coverage gate for Sigma rules, powered by rsigma.
 author: Tiger Data
 
 branding:
@@ -14,7 +14,7 @@ branding:
 
 inputs:
   version:
-    description: rsigma release to install (e.g. v0.17.0). `latest` resolves the newest release once, then pins it for the cache key. Pinning a tag is recommended.
+    description: rsigma release tag to install (e.g. v0.28.0), or `latest`. `latest` resolves the newest release once, and the resolved tag selects the download, the cache key, and the attestation signer. Pinning a tag is recommended.
     required: false
     default: latest
   rules:
@@ -33,6 +33,10 @@ inputs:
     description: Run the lint step.
     required: false
     default: "true"
+  fmt:
+    description: Run the format check step (`rsigma rule fmt --check`, rsigma v0.27.0 or later). Off by default so existing workflows see no new failures.
+    required: false
+    default: "false"
   validate:
     description: Run the validate step.
     required: false
@@ -104,6 +108,9 @@ outputs:
   lint-warnings:
     description: Lint warning count from the JSON envelope summary.
     value: ${{ steps.lint.outputs.warnings }}
+  fmt-unformatted:
+    description: Number of rule files that are not in canonical format, from the format check step.
+    value: ${{ steps.fmt.outputs.unformatted }}
   backtest-passed:
     description: "`true` when the backtest ran and all expectations passed, `false` otherwise."
     value: ${{ steps.backtest.outputs.passed }}
@@ -135,19 +142,19 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/resolve.sh"
 
-    - name: Cache rsigma binary
-      id: cache
-      uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
+    # Caches the downloaded release files, which the install step verifies on
+    # every run, so a cache entry is never executed unverified.
+    - name: Cache rsigma release download
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ env.RSIGMA_BIN_DIR }}
-        key: rsigma-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.target }}
+        path: ${{ env.RSIGMA_DOWNLOAD_DIR }}
+        key: rsigma-download-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.target }}
 
     - name: Install rsigma
       shell: bash
       env:
         RSIGMA_VERSION: ${{ steps.resolve.outputs.version }}
         RSIGMA_REPO: timescale/rsigma
-        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/install.sh"
 
@@ -161,6 +168,16 @@ runs:
         RSIGMA_FAIL_LEVEL: ${{ inputs.lint-fail-level }}
         RSIGMA_ANNOTATIONS: ${{ inputs.annotations }}
       run: bash "$GITHUB_ACTION_PATH/scripts/lint.sh"
+
+    - name: Format check
+      id: fmt
+      if: ${{ inputs.fmt == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RSIGMA_RULES: ${{ inputs.rules }}
+        RSIGMA_ANNOTATIONS: ${{ inputs.annotations }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/fmt.sh"
 
     - name: Validate
       id: validate
@@ -218,7 +235,7 @@ runs:
     # case where no backtest/coverage report was produced.
     - name: Upload reports
       if: ${{ always() }}
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: rsigma-reports
         path: ${{ env.RSIGMA_ARTIFACTS }}
